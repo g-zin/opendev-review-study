@@ -24,7 +24,7 @@ Running `python run_all.py` reproduces the full pipeline from the archived raw s
 2. `src/analyze.py`: runs the H1-H4 non-parametric tests and Holm-Bonferroni (`m = 20`) summary
 3. `src/case_studies.py`: extracts C1-C6 metrics, vote timelines, and verbatim quotes
 4. `src/visualize.py`: builds `figures/fig1_raw_vs_cleaned.png` through `figures/fig5_spearman_corr.png`
-5. `pytest -v`: runs all 46 tests (61 subtests)
+5. `pytest -v`: runs all 48 tests (61 subtests)
 
 Useful flags for `run_all.py`:
 
@@ -46,10 +46,10 @@ Scripts resolve default paths relative to the repository root and can be run fro
 | :--- | :--- |
 | `python src/collect_opendev.py` | Optional: fetches closed Nov 2026 changes and `/comments` from Gerrit (`--workers`, `--fresh`, `--output`). |
 | `python src/clean_data.py` | Applies classification rules (`src/account_rules.py`) and exports clean JSON/CSVs (`--patches-only`, `--no-export`). |
-| `python src/analyze.py` | Runs H1-H4 Mann-Whitney U, Cliff's delta, Spearman rho, and Holm-Bonferroni tests (`--hypothesis {all,h1,h2,h3,h4,master}`). |
+| `python src/analyze.py` | Runs H1-H4 Mann-Whitney U, Cliff's delta, Spearman rho, and Holm-Bonferroni tests (`--hypothesis {all,h1,h2,h3,h4,master,sensitivity}`). |
 | `python src/case_studies.py` | Prints C1-C6 metrics, timelines, and verified quotes (`--case 1008081 1002555`, `--json`, `--csv`, `--json-out`). |
 | `python src/visualize.py` | Generates Figures 1-5 at 300 DPI (`--data`, `--out-dir`). |
-| `pytest -v` | Runs all 7 test suites (46 tests, 61 subtests). |
+| `pytest -v` | Runs all 7 test suites (48 tests, 61 subtests). |
 | `python src/exploratory/inspect_raw.py` | Optional diagnostics for raw tags and recheck strings (alongside `inspect_suspects.py`). |
 
 ## Repository Layout
@@ -97,5 +97,5 @@ opendev-review-study/
 │   ├── test_notebook_consistency.py
 │   ├── test_stats_and_analyze.py
 │   └── test_visualize_and_stats.py
-└── ai_trajectories/                     # Exported AI prompts and transcripts
+└── ai_trajectories/                     # AI prompt/transcript logs shared privately with submission
 ```

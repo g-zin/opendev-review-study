@@ -116,10 +116,10 @@ To evaluate whether our statistical findings hold inside real Gerrit discussions
   - **Adds caution to H3:** Large diffs (5,311 LOC) and high patch-set counts (52) can reflect CI debugging and personal author checklists rather than reviewer disagreement.
 
 ![C5 change log showing rapid recheck loop followed by zero-comment +2/+1/+2 approvals](../figures/cases/case5_1012810_1.png)
-*Figure C5a (CI recheck loop): Author `Alexey` issues three consecutive `recheck` triggers between Zuul runs on Patch Set 50, uploads Patch Sets 51 and 52 with personal notes (4, 1, and 5 comments), and receives zero-comment approvals (`Sergiy Markin +2`, `Aleksei Chekunov +1`, `Dustin Spears +2`) on Patch Set 52.*
+*Figure C5a (CI recheck loop): Author `Alexey` issues three consecutive `recheck` triggers between Zuul runs on Patch Set 50, uploads Patch Sets 51 and 52 with personal notes (4, 1, and 5 comments), and receives zero-comment approvals (`Sergiy Markin +2`, `Aleksei Chekunov +1`, `Dustin Spears +2`, plus author `Alexey +2 / Workflow +1`) on Patch Set 52.*
 
 ![C5 Comments tab showing all inline threads are Alexey leaving TODO notes and replying Done to himself](../figures/cases/case5_1012810_2.png)
-*Figure C5b (Author self-review checklist): The Gerrit `Comments` tab (`8 resolved` file-level threads on `ssh-orchestration-ca.yaml` and Zuul playbooks, separate from the `/PATCHSET_LEVEL` `"reacheck"` trigger and thread replies totaling 11 author-only inline entries) confirms that every inline thread consists of author `Alexey` leaving reminders and replying `"Done"` to himself, with zero comments from outside reviewers.*
+*Figure C5b (Author self-review checklist): The Gerrit `Comments` tab (`8 resolved` threads total: 5 file-level TODO/Done threads totaling 10 comments on `ssh-orchestration-ca.yaml` and Zuul playbooks, plus 3 `/PATCHSET_LEVEL` PS21 triggers, leaving 11 author-only entries after filtering 2 exact `"recheck"` triggers) confirms that every inline thread consists of author `Alexey` leaving reminders and replying `"Done"` to himself, with zero comments from outside reviewers.*
 
 ---
 
