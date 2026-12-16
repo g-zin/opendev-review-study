@@ -970,12 +970,139 @@ def print_master_holm_summary(df: pd.DataFrame) -> list[dict[str, Any]]:
     return master_rows
 
 
+def analyze_external_reviewer_sensitivity(df: pd.DataFrame) -> list[dict[str, Any]]:
+    """4th sensitivity check: compare H1-H4 primary comment tests on human_inline_total vs. human_inline_reviewer.
+
+    Excludes all author inline replies and self-notes (`human_inline_owner_replies`) to verify
+    whether H1-H4 verdicts hold on external-reviewer-only inline comments (`human_inline_reviewer`).
+    Applies Holm-Bonferroni FWER correction (alpha = 0.05) across all m = 16 comment tests.
+    """
+    primary_col = "human_inline_total"
+    ext_col = "human_inline_reviewer"
+    missing = [c for c in (primary_col, ext_col, "human_inline_owner_replies") if c not in df.columns]
+    if missing:
+        raise ValueError(f"Missing required column(s) for external-reviewer sensitivity: {missing}")
+
+    neg_all = df["has_negative_human_vote_ever"].astype(bool)
+    div_all = df["has_divergent_human_vote_ever"].astype(bool)
+    human_owner = df["owner_is_human_total"].astype(bool)
+    ai_owner = df["owner_actor_category"] == "ai_agent"
+    ci_owner = df["owner_actor_category"] == "ci_bot"
+    human_df = df.loc[human_owner]
+    bp_all = df["is_backport"].astype(bool)
+    bp_hum = human_df["is_backport"].astype(bool)
+    rec_hum = human_df["total_recheck_count"] >= 1
+    ci_file_all = df["has_build_or_ci_file"].astype(bool)
+    merged_all = df["merged"].astype(bool)
+
+    # Tuple layout: (hid, desc, test_type, v1, eff1, mag1, v2, eff2, mag2, p_raw2, shift)
+    specs: list[tuple[str, str, str, float, str, str, float, str, str, float, float]] = []
+
+    def add_mwu(hid: str, desc: str, frame_a: pd.DataFrame, frame_b: pd.DataFrame) -> None:
+        d1, m1, _, _ = cliffs_delta(frame_a[primary_col], frame_b[primary_col])
+        d2, m2, _, p2 = cliffs_delta(frame_a[ext_col], frame_b[ext_col])
+        specs.append((hid, desc, "MWU / Cliff's d", d1, f"d = {d1:+.3f}", m1, d2, f"d = {d2:+.3f}", m2, p2, d2 - d1))
+
+    def add_rho(hid: str, desc: str, frame: pd.DataFrame, x_col: str) -> None:
+        r1, _ = spearmanr(frame[x_col], frame[primary_col], nan_policy="omit")
+        r2, p2 = spearmanr(frame[x_col], frame[ext_col], nan_policy="omit")
+        r1_f, r2_f, p2_f = float(r1), float(r2), float(p2)
+        eff1, mag1 = ("rho = n/a", "N/A") if np.isnan(r1_f) else (f"rho = {r1_f:+.3f}", _rho_magnitude(r1_f))
+        eff2, mag2 = ("rho = n/a", "N/A") if np.isnan(r2_f) else (f"rho = {r2_f:+.3f}", _rho_magnitude(r2_f))
+        shift = float("nan") if (np.isnan(r1_f) or np.isnan(r2_f)) else (r2_f - r1_f)
+        specs.append((hid, desc, "Spearman rho", r1_f, eff1, mag1, r2_f, eff2, mag2, p2_f, shift))
+
+    # H1
+    add_mwu("H1a", "Neg Vote Ever vs. None (All)", df.loc[neg_all], df.loc[~neg_all])
+    add_mwu("H1b", "Divergent (+ & -) vs. Non-Div (All)", df.loc[div_all], df.loc[~div_all])
+    # H2
+    add_rho("H2a", "Human Reviewers <-> Comments (All)", df, "num_human_reviewers")
+    add_mwu("H2a", "2+ vs. 0-1 Human Reviewers (All)", df.loc[df["num_human_reviewers"] >= 2], df.loc[df["num_human_reviewers"] <= 1])
+    add_mwu("H2b", "Human vs. AI Agent Owner", df.loc[human_owner], df.loc[ai_owner])
+    add_mwu("H2b", "Human vs. CI Bot Owner", df.loc[human_owner], df.loc[ci_owner])
+    # H3
+    add_rho("H3a", "Patch Sets <-> Comments (All)", df, "num_patchsets")
+    add_mwu("H3a", "2+ vs. 1 Patch Set (Human-Owned)", human_df.loc[human_df["num_patchsets"] >= 2], human_df.loc[human_df["num_patchsets"] == 1])
+    add_rho("H3b", "Patch Churn <-> Comments (All)", df, "churn")
+    add_rho("H3b", "Patch Churn <-> Comments (Human-Owned)", human_df, "churn")
+    add_mwu("H3b", "Churn >100 vs. <=100 LOC (Human-Owned)", human_df.loc[human_df["churn"] > 100], human_df.loc[human_df["churn"] <= 100])
+    # H4
+    add_mwu("H4a", "Primary vs. Backport (All)", df.loc[~bp_all], df.loc[bp_all])
+    add_mwu("H4a", "Primary vs. Backport (Human-Owned)", human_df.loc[~bp_hum], human_df.loc[bp_hum])
+    add_mwu("H4b", "Recheck >=1 vs. 0 (Human-Owned)", human_df.loc[rec_hum], human_df.loc[~rec_hum])
+    add_mwu("H4b", "Touches CI/Build File vs. None (All)", df.loc[ci_file_all], df.loc[~ci_file_all])
+    add_mwu("H4c", "MERGED vs. ABANDONED (All)", df.loc[merged_all], df.loc[~merged_all])
+
+    # Apply Holm-Bonferroni across finite p-values only; keep NaN for undefined constant-series correlations
+    finite_idx = [idx for idx, s in enumerate(specs) if np.isfinite(s[9])]
+    finite_adj = holm_bonferroni([specs[idx][9] for idx in finite_idx])
+    adj_ps = [float("nan")] * len(specs)
+    for idx, p_adj in zip(finite_idx, finite_adj):
+        adj_ps[idx] = p_adj
+
+    rows: list[dict[str, Any]] = []
+    for (hid, desc, test_type, v1, eff1, mag1, v2, eff2, mag2, p_raw2, shift), p_adj2 in zip(specs, adj_ps):
+        sig2 = "Yes" if (np.isfinite(p_adj2) and p_adj2 < 0.05) else "No"
+        if sig2 == "No":
+            outcome = "Not Sig."
+        elif mag2 == "Negligible":
+            outcome = "Sig. / Negligible"
+        else:
+            outcome = f"Supported ({mag2})"
+        if "N/A" in (mag1, mag2):
+            band_note = "N/A"
+        elif (v1 * v2 < 0) and (mag1 != "Negligible" or mag2 != "Negligible"):
+            band_note = f"Sign flip ({mag1} -> {mag2})"
+        elif mag1 == mag2:
+            band_note = f"Unchanged ({mag2})"
+        else:
+            band_note = f"Band step ({mag1} -> {mag2})"
+        if np.isnan(shift):
+            shift_str = "n/a"
+        else:
+            clean_shift = 0.0 if abs(shift) < 0.0005 else shift
+            shift_str = f"{clean_shift:+.3f}"
+        rows.append(
+            {
+                "ID": hid,
+                "Test": desc,
+                "Metric": test_type,
+                "Primary (Total)": f"{eff1} ({mag1})",
+                "Ext-Rev Only": f"{eff2} ({mag2})",
+                "Shift": shift_str,
+                "Raw p (Ext-Rev)": _fmt_p(p_raw2),
+                "Holm p_adj": _fmt_p(p_adj2),
+                "Sig (0.05)": sig2,
+                "Outcome": outcome,
+                "Stability": band_note,
+            }
+        )
+
+    ext_sum = int(df[ext_col].sum())
+    own_sum = int(df["human_inline_owner_replies"].sum())
+    tot_sum = int(df[primary_col].sum())
+    ext_pct = (100.0 * ext_sum / tot_sum) if tot_sum > 0 else 0.0
+    n_sig = sum(1 for r in rows if r["Sig (0.05)"] == "Yes")
+    print(
+        f"\n=== 4th Sensitivity Check: External-Reviewer Inline Comments Only "
+        f"(human_inline_reviewer, m = {len(rows)}, alpha = 0.05) ==="
+    )
+    print(
+        f"Scope: {ext_sum:,} external-reviewer comments ({ext_pct:.1f}% of {tot_sum:,} total; "
+        f"excluded {own_sum:,} author replies/self-notes) | "
+        f"Zero-comment: {100.0 * (df[ext_col] == 0).mean():.1f}% | "
+        f"Significant after Holm-Bonferroni: {n_sig}/{len(rows)}\n"
+    )
+    print(tabulate(rows, headers="keys", tablefmt="github", disable_numparse=True))
+    return rows
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run hypothesis tests for OpenDev Nov 2026 study.")
     parser.add_argument("--data", type=Path, default=DEFAULT_DATA_PATH)
     parser.add_argument(
         "--hypothesis",
-        choices=["all", "h1", "h2", "h3", "h4", "master"],
+        choices=["all", "h1", "h2", "h3", "h4", "master", "sensitivity"],
         default="all",
         help="Which hypothesis block to run (default: all).",
     )
@@ -996,6 +1123,8 @@ def main(argv: list[str] | None = None) -> int:
         analyze_h4_context_rechecks_and_outcome(df)
     if args.hypothesis in ("all", "master"):
         print_master_holm_summary(df)
+    if args.hypothesis in ("all", "sensitivity"):
+        analyze_external_reviewer_sensitivity(df)
     return 0
 
 

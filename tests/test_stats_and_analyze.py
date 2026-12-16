@@ -11,6 +11,7 @@ import tempfile
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import ConstantInputWarning
 from statsmodels.stats.multitest import multipletests
 
 from src import analyze, case_studies, clean_data, collect_opendev, stats_utils, visualize
@@ -186,3 +187,100 @@ def test_cwd_independent_cli_defaults_across_all_scripts(
             assert "| d = +0.856" in proc.stdout
         finally:
             monkeypatch.undo()
+
+
+def test_external_reviewer_sensitivity_check(capsys: pytest.CaptureFixture[str]) -> None:
+    """4th sensitivity check (human_inline_reviewer) reproduces all 16 H1-H4 comment tests cleanly."""
+    df = pd.read_csv(PATCHES_CSV)
+    rows = analyze.analyze_external_reviewer_sensitivity(df)
+    out = capsys.readouterr().out
+
+    assert len(rows) == 16
+    assert sum(1 for r in rows if r["Sig (0.05)"] == "Yes") == 15
+    assert sum(1 for r in rows if r["Sig (0.05)"] == "No") == 1
+    assert "8,687 external-reviewer comments (62.5% of 13,906 total; excluded 5,219 author replies/self-notes)" in out
+    assert "-0.000" not in out
+
+    by_test = {r["Test"]: r for r in rows}
+    assert by_test["Neg Vote Ever vs. None (All)"]["Ext-Rev Only"] == "d = +0.852 (Large)"
+    assert by_test["Divergent (+ & -) vs. Non-Div (All)"]["Ext-Rev Only"] == "d = +0.878 (Large)"
+    assert by_test["Human Reviewers <-> Comments (All)"]["Ext-Rev Only"] == "rho = +0.527 (Strong)"
+    assert by_test["Human vs. AI Agent Owner"]["Ext-Rev Only"] == "d = +0.399 (Medium)"
+    assert by_test["2+ vs. 1 Patch Set (Human-Owned)"]["Ext-Rev Only"] == "d = +0.444 (Medium)"
+    assert by_test["2+ vs. 1 Patch Set (Human-Owned)"]["Stability"] == "Band step (Large -> Medium)"
+    assert by_test["Patch Churn <-> Comments (Human-Owned)"]["Ext-Rev Only"] == "rho = +0.293 (Small)"
+    assert by_test["Primary vs. Backport (Human-Owned)"]["Ext-Rev Only"] == "d = +0.235 (Small)"
+    assert by_test["Recheck >=1 vs. 0 (Human-Owned)"]["Ext-Rev Only"] == "d = +0.122 (Negligible)"
+    assert by_test["Touches CI/Build File vs. None (All)"]["Sig (0.05)"] == "No"
+    assert by_test["Touches CI/Build File vs. None (All)"]["Holm p_adj"] == "0.1155"
+    assert by_test["MERGED vs. ABANDONED (All)"]["Ext-Rev Only"] == "d = +0.096 (Negligible)"
+
+    # Verify CLI --hypothesis sensitivity routing
+    assert analyze.main(["--hypothesis", "sensitivity"]) == 0
+    cli_out = capsys.readouterr().out
+    assert "4th Sensitivity Check: External-Reviewer Inline Comments Only" in cli_out
+    assert "| +0.017" in cli_out
+
+    # Verify missing-column guard for all required columns
+    for col in ("human_inline_total", "human_inline_reviewer", "human_inline_owner_replies"):
+        with pytest.raises(ValueError, match="Missing required column"):
+            analyze.analyze_external_reviewer_sensitivity(df.drop(columns=[col]))
+
+
+def test_external_reviewer_sensitivity_parity_and_edge_cases(capsys: pytest.CaptureFixture[str]) -> None:
+    """Verify master-table parity, Holm-Bonferroni parity, --hypothesis all wiring, and zero-total safety."""
+    df = pd.read_csv(PATCHES_CSV)
+    master_rows = analyze.print_master_holm_summary(df)
+    sens_rows = analyze.analyze_external_reviewer_sensitivity(df)
+    capsys.readouterr()
+
+    # Exact 1-to-1 parity between the 16 human-comment master tests and sensitivity Primary (Total) column
+    non_comment_master_tests = {
+        "Human vs. AI Agent Owner (+AI Sensitivity)",
+        "AI vs. Human Owner: Patch Churn (LOC)",
+        "AI vs. Human Owner: Review Duration (h)",
+        "Recheck >=1 vs. 0 (All, Duration h)",
+    }
+    master_comment_rows = [r for r in master_rows if r["Primary Test"] not in non_comment_master_tests]
+    assert len(master_comment_rows) == len(sens_rows) == 16
+    for m_row, s_row in zip(master_comment_rows, sens_rows):
+        assert m_row["ID"] == s_row["ID"]
+        assert m_row["Test"] == s_row["Metric"]
+        assert f"{m_row['Effect Size']} ({m_row['Magnitude']})" == s_row["Primary (Total)"]
+
+    # Holm-Bonferroni parity check against statsmodels on parsed raw p-values (exact sig flags & rank-order scaling)
+    raw_ps = [float(r["Raw p (Ext-Rev)"]) for r in sens_rows]
+    reject, expected_adj, _, _ = multipletests(raw_ps, alpha=0.05, method="holm")
+    for row, is_sig, exp_p in zip(sens_rows, reject, expected_adj):
+        assert row["Sig (0.05)"] == ("Yes" if is_sig else "No")
+        actual_p = float(row["Holm p_adj"])
+        assert math.isclose(actual_p, float(exp_p), rel_tol=0.02, abs_tol=1e-12)
+
+    # CLI --hypothesis all runs both Master summary and 4th sensitivity check
+    assert analyze.main(["--hypothesis", "all"]) == 0
+    all_out = capsys.readouterr().out
+    assert "Master H1-H4 Summary Table" in all_out
+    assert "4th Sensitivity Check: External-Reviewer Inline Comments Only" in all_out
+
+    # All-zero constant-series guard: no ZeroDivisionError, no NaN crash in Holm, no "(Strong)" mislabel
+    zero_tot_df = df.copy()
+    zero_tot_df["human_inline_total"] = 0
+    zero_tot_df["human_inline_reviewer"] = 0
+    zero_tot_df["human_inline_owner_replies"] = 0
+    with pytest.warns(ConstantInputWarning):
+        zero_rows = analyze.analyze_external_reviewer_sensitivity(zero_tot_df)
+    zero_out = capsys.readouterr().out
+    assert len(zero_rows) == 16
+    assert "(0.0% of 0 total; excluded 0 author replies/self-notes)" in zero_out
+    assert "nan" not in zero_out.lower()
+    spearman_zero_rows = [r for r in zero_rows if r["Metric"] == "Spearman rho"]
+    assert len(spearman_zero_rows) == 4
+    for r in spearman_zero_rows:
+        assert r["Primary (Total)"] == "rho = n/a (N/A)"
+        assert r["Ext-Rev Only"] == "rho = n/a (N/A)"
+        assert r["Shift"] == "n/a"
+        assert r["Raw p (Ext-Rev)"] == "n/a"
+        assert r["Holm p_adj"] == "n/a"
+        assert r["Sig (0.05)"] == "No"
+        assert r["Outcome"] == "Not Sig."
+        assert r["Stability"] == "N/A"
