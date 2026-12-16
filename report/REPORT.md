@@ -1,0 +1,267 @@
+# Why Do Some OpenDev Code Reviews Attract Several Comments? An Empirical Study of November 2026 Gerrit Reviews
+
+**Date:** December 15, 2026 | **System:** OpenDev Gerrit (`https://review.opendev.org`, Nov 2026 UTC, $N = 4{,}202$)
+
+---
+
+## Abstract
+
+**Context:** In large open-source ecosystems such as OpenDev, Modern Code Review (MCR) attention is highly uneven: most changes close without inline discussion, while a small minority absorb extensive debate. By late 2026, automated continuous-integration (CI) bots and autonomous AI coding and review agents operate alongside human developers inside Gerrit, complicating how review activity is measured.
+
+**Objective:** We characterize the distribution of human inline review comments across closed OpenDev changes and examine why a small subset attracts several review comments ($\ge 5$ comments).
+
+**Method:** We collected all $N = 4{,}202$ changes closed in November 2026 UTC (3,554 merged and 648 abandoned across 435 repositories) from the OpenDev Gerrit REST API. Using a deterministic four-layer rule-based filter across all 795 accounts, we excluded 78 CI and release bots, isolated 13,906 substantive human inline comments, and tracked 3 autonomous AI agents (868 inline comments) separately. We evaluated 20 primary non-parametric tests with Holm-Bonferroni correction ($\alpha = 0.05$) and qualitatively inspected six closed review threads.
+
+**Results:** Human inline comments are heavily zero-inflated and right-skewed: 52.8% of changes receive zero comments (median 0, mean 3.31, max 393), whereas the top 15.2% (639 changes with $\ge 5$ comments) generate 82.7% of all discussion. The strongest correlates are reviewer pushback via negative human votes (Cliff's $\delta = +0.856$, Large) and mixed-vote lifecycles ($\delta = +0.887$, Large, adjusted $p < 0.001$), followed by observed human reviewer count ($\rho = +0.510$) and iterative patch sets (human 2+ vs. 1 patch set, $\delta = +0.481$). Final-revision churn shows a weaker link ($\rho = +0.212$ overall; $+0.293$ on human-authored changes), partly due to large AI-authored patches. Including AI-agent comments eliminates the Human-vs.-AI author gap ($\delta = +0.456 \to -0.052$, adjusted $p = 0.2397$). Non-backport work attracts more comments than backports (human-authored $\delta = +0.262$), repeated CI rechecks lengthen duration ($\delta = +0.370$) rather than human discussion, CI-file edits are non-significant ($p = 0.5310$), and merged vs. abandoned differences are negligible ($\delta = +0.076$).
+
+**Conclusions:** Heavy discussion typically ends in merge rather than abandonment: 88.4% (565 of 639) of high-comment changes ultimately merged. Accurate review measurement in late-2026 repositories requires separating CI-recheck noise, author self-notes (observed qualitatively), and single-maintainer autonomous AI review loops from human peer critique.
+
+---
+
+## 1. Introduction
+
+Modern Code Review (MCR) is a central quality-assurance practice in large open-source communities such as OpenDev, which hosts OpenStack, StarlingX, Zuul, Airship, and newer repositories experimenting with automated coding and review agents. Prior studies of OpenStack and Gerrit show that review attention is highly uneven: many patches close with no inline discussion, while a small subset triggers extensive comment threads and repeated revisions (Thongtanunam et al., 2017; El Zanaty et al., 2018; Hirao et al., 2022; Maipradit et al., 2023).
+
+Understanding why certain reviews attract many comments in November 2026 requires accounting not only for human developers and traditional CI bots, but also for autonomous AI coding and review agents that now post inline feedback directly inside Gerrit. We address two research questions:
+
+- **RQ1:** *How are code review comment counts distributed across closed OpenDev reports in November 2026?*
+- **RQ2:** *Why do certain code review reports receive several code review comments?*
+
+---
+
+## 2. Study Design and Data Preparation
+
+### 2.1 Subject System and Data Collection
+
+We collected all changes on OpenDev Gerrit (`https://review.opendev.org`) whose final close date fell strictly within November 2026 UTC (`2026-11-01 00:00:00Z` to `2026-11-30 23:59:59Z`). Because Gerrit's `after:` and `before:` search operators filter by last-updated timestamp rather than true close date (for example, change `#1010888` merged on November 19 but was updated again on December 10 in our archive), our collection script (`src/collect_opendev.py`) queried merged and abandoned changes separately:
+
+1. **Merged changes:** We queried `status:merged mergedafter:2026-11-01 mergedbefore:2026-12-01` and checked each record's `submitted` timestamp in Python to confirm it fell strictly inside November 2026 (3,554 changes).
+2. **Abandoned changes:** We queried `status:abandoned after:2026-11-01` (946 candidates at collection time on December 14, 2026 UTC) and checked each change's message history in Python using its final `autogenerated:gerrit:abandon` timestamp (648 changes). Using the final abandon event accurately includes changes that were abandoned earlier, restored, and abandoned again in November (such as `#942236`).
+
+Gerrit stores a change's discussion in two separate places: general change-log messages (returned via the `MESSAGES` query option alongside `DETAILED_ACCOUNTS`, `ALL_REVISIONS`, `CURRENT_FILES`, and `DETAILED_LABELS`) and inline review comments (returned only via the separate per-change endpoint `GET /changes/{_number}/comments`). In OpenDev Gerrit, reviewers cast `Code-Review` votes (`-2` to `+2`), core maintainers approve merging via `Workflow +1`, and the Zuul CI gating system posts `Verified +1`/`+2` build checks (which developers can re-trigger with `recheck` commands); inline comments attach either to code files or to Gerrit's pseudo-files `/PATCHSET_LEVEL` (patch-set cover comments) and `/COMMIT_MSG` (commit-message comments). We collected both endpoints for every change. The compressed raw archive (`data/opendev_nov2026_raw.json.gz`, 15.6 MB) contains 4,202 unique changes (3,554 merged, 84.6%; 648 abandoned, 15.4%) across 435 repositories and 12 organizations, with 64,633 raw change-log messages and 17,436 raw `/comments` entries.
+
+### 2.2 Four-Layer Actor Classification and Noise Filtering
+
+Raw Gerrit records contain large volumes of automated build reports, lifecycle notices, and CI retry commands. Using deterministic rules (`src/account_rules.py` and `src/clean_data.py`), we classified all 795 unique accounts across four layers:
+
+1. **Account metadata:** `SERVICE_USER` flags, Gerrit tags, `display_name`, and username or email patterns.
+2. **Text and template signatures:** CI build-log templates (such as untagged `Pure Storage Third-Party CI` on `#794001`) and explicit AI-tool review markers (such as `KIRO-holistic-review` and `KIRO Comment:`).
+3. **Behavioral timing (audit diagnostic only):** 24-hour UTC activity spread and sub-minute patch-set response latency, computed to flag accounts for manual inspection rather than as an active classifier branch.
+4. **Explicit account and message-level rules:** Hardcoded labels for the 3 verified autonomous AI agents, `archonspren` (display name `Archon Spren`), `swordnimi` (`Sword Nimi`), and `ci-sean-mooney` (`teim-ci`, whose 294 inline comments from the `teim-code-review` Zuul job tagged `autogenerated:zuul:automatic-ci` are assigned to `ai_agent` while its 800 Zuul build logs go to `ci_bot`), plus message-level filtering for 2 dual-use human accounts (`xtrusia` and `raghavendrat`, removing 43 automated CI logs while keeping their human reviews).
+
+This pipeline separates four actor categories: 709 human developers, 5 AI-assisted human reviewers (`croy`, `mnasim`, `jgauld`, `andy.wrs`, and `hassahma`, kept inside human totals with a post-level flag), 3 autonomous AI agents (`Archon Spren`, `Sword Nimi`, and `teim-ci`), and 78 CI and release bots.
+
+![Raw vs. cleaned OpenDev Gerrit activity](../figures/fig1_raw_vs_cleaned.png)
+*Figure 1: Breakdown of raw OpenDev Gerrit activity across all 4,202 November 2026 changes. Panel (a) shows all 64,633 raw change-log messages (45.2% CI build logs, 26.6% Gerrit system notices, and 0.4% pure rechecks = 72.2% non-review automation, plus human vote stubs). Panel (b) shows all 17,436 raw `/comments` entries, from which 13,906 (79.8%) are kept as substantive human inline comments and 868 (5.0%) are tracked separately as autonomous AI-agent reviews.*
+
+As shown in Figure 1(a), 72.2% of raw change-log messages are non-review automation (45.2% CI build logs + 26.6% Gerrit system events + 0.4% pure rechecks = 46,679 of 64,633 messages), and the remaining 16,497 human messages still include bare vote stubs (such as `Patch Set 1: Code-Review+2`). We therefore use **substantive human inline comments from `/comments` (`human_inline_total` = 13,906)** as our primary comment-count metric. This covers code files (8,623), `/PATCHSET_LEVEL` (4,040), `/COMMIT_MSG` (1,242), and `/` (1), after removing 2,041 single-line pure `recheck` or `run-...ci` trigger commands (2,040 on `/PATCHSET_LEVEL` and 1 on a code file) and 621 Zuul inline annotations. Total comment counts retain 101 post-close human inline comments (while first-review latency metrics restrict strictly to pre-close reviews), `is_backport` flags changes with `cherry_pick_of_change` set or targeting a `stable/`/`unmaintained/`/release branch rather than `master`/`main`, all 868 autonomous AI-agent inline comments are preserved separately in `ai_agent_inline_total` for sensitivity analysis, and all 4,202 changes are retained without dropping extreme outliers (`max = 393`).
+
+**Table 1: Complete Dataset Reconciliation Before and After Cleaning (November 2026 UTC)**
+
+| Attribute | Raw Collected Data | Kept for Analysis | Exact Accounting / Filter Breakdown |
+| :--- | :--- | :--- | :--- |
+| Closed Changes | 4,202 | 4,202 | 3,554 MERGED (84.6%) + 648 ABANDONED (15.4%) = 4,202 (0 duplicates) |
+| Repositories / Orgs | 435 / 12 | 435 / 12 | `openstack`, `starlingx`, `opendev`, `wandertracks`, `airship`, etc. |
+| Inline Comments (`/comments`) | 17,436 | 13,906 human inline (+ 868 AI inline tracked separately) | 13,906 human + 868 AI agent + 2,041 pure triggers excluded + 621 Zuul inline excluded = 17,436 |
+| Change-Log Messages (`messages`) | 64,633 | Used for vote history and lifecycle only | 29,232 CI bot logs + 17,209 Gerrit system notices + 16,497 human msgs + 1,457 AI msgs + 238 rechecks = 64,633 |
+| Unique Accounts | 795 | 714 human (+ 3 AI agents tracked separately) | 709 human + 5 AI-assisted human + 3 autonomous AI agents + 78 `ci_bot` excluded = 795 |
+
+### 2.3 Statistical and Qualitative Analysis Protocol
+
+Because comment counts are heavily zero-inflated and right-skewed, all quantitative tests in `src/analyze.py` and `src/stats_utils.py` use non-parametric methods: two-sided Mann-Whitney $U$ (MWU) tests paired with exact Cliff's $\delta$ effect sizes (Romano et al., 2006 thresholds: $|\delta| < 0.147$ Negligible, $< 0.330$ Small, $< 0.474$ Medium, $\ge 0.474$ Large), Kruskal-Wallis $H$ for three-group comparisons, and Spearman's rank correlation ($\rho$; labeled Small for $|\rho| < 0.30$, Moderate for $0.30 \le |\rho| < 0.50$, and Strong for $|\rho| \ge 0.50$) preceded by collinearity screening ($|\rho| \ge 0.70$). To control false positives across multiple hypothesis tests, we apply step-down Holm-Bonferroni family-wise error rate (FWER) correction across all $m = 20$ primary tests in Table 4 ($\alpha = 0.05$).
+
+To verify that our conclusions do not depend on a single comment definition, we repeat our main tests under three alternative scopes (sensitivity checks): (1) adding autonomous AI-agent comments (`total_inline_with_ai` = 14,774), (2) restricting to comments pinned to code files only (8,623), and (3) restricting to human-authored changes only ($n = 3{,}491$).
+
+Finally, to check whether statistical patterns hold inside actual review discussions, we purposively selected six closed changes (C1 to C6) across four OpenDev organizations, ordered by hypothesis (H1 to H4). Every case metric and verbatim quote was extracted and checked directly against `data/opendev_nov2026_clean.json.gz` using `src/case_studies.py` and automated assertions in `tests/test_case_studies.py`.
+
+---
+
+## 3. Distribution of Code Review Comments (RQ1)
+
+Figure 2 and Table 2 summarize the distribution of substantive human inline comments across all 4,202 closed OpenDev changes.
+
+![Distribution of human substantive inline comments](../figures/fig2_comment_distribution.png)
+*Figure 2: Distribution of substantive human inline comments per change ($N = 4{,}202$). Panel (a) shows the discrete histogram capped at `30+` (2.2%, 91 changes) with median (0), mean (3.31), high-comment threshold ($\ge 5$, 15.2%), and 90th percentile (7.9). Panel (b) shows the same values on a $\log_{10}(\text{Comments} + 1)$ scale to reveal the heavy right tail up to 393 comments.*
+
+**Table 2: Descriptive Statistics of Substantive Human Inline Comments per Change**
+
+| Slice | $N$ | Min | Q1 | Median | Mean | Q3 | P90 | Max | % Zero | % $\ge 5$ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| All Closed Changes | 4,202 | 0 | 0 | 0 | 3.31 | 2 | 7.9 | 393 | 52.8% | 15.2% |
+| MERGED | 3,554 | 0 | 0 | 0 | 3.49 | 2 | 8.0 | 393 | 51.6% | 15.9% |
+| ABANDONED | 648 | 0 | 0 | 0 | 2.33 | 2 | 5.0 | 71 | 59.6% | 11.4% |
+
+**Observation 1: Over half of closed OpenDev changes receive zero substantive human inline comments.** Across all 4,202 changes, 2,220 (52.8%) close with zero human inline comments (Q1 = 0, median = 0, Q3 = 2). The zero-comment share is higher among abandoned changes (59.6%) than among merged changes (51.6%). Automated patch authors account for part of this zero floor: 422 changes are owned by `ci_bot` accounts (release and proposal bots) and 289 are owned by autonomous `ai_agent` account `swordnimi` (mean 0.11 human inline comments).
+
+**Observation 2: A small subset of high-comment changes produces most human review discussion.** The distribution is strongly right-skewed (mean 3.31 vs. median 0; P90 = 7.9, P95 = 14, max = 393 on `#1008081`). We define a high-comment change ("several comments") as one receiving **5 or more substantive human inline comments**. Only 639 of the 4,202 changes (15.2%) reach this threshold, yet those 639 changes generate 11,499 of all 13,906 human inline comments (82.7%). Looking further into the tail, just 345 changes (8.2%) with 10 or more comments produce 9,590 human inline comments (69.0%). Including autonomous AI-agent inline comments (+868 across 198 patches) increases the share of changes with at least 1 comment from 47.2% to 50.8% and the $\ge 5$ share from 15.2% to 16.3%.
+
+> **RQ1 Summary:** Substantive human inline comments on OpenDev in November 2026 are heavily zero-inflated (52.8% zero, median 0, interquartile range [IQR] 0 to 2) and right-skewed (max 393). Just 639 changes (15.2%) with 5 or more comments account for 82.7% of all human inline discussion.
+
+---
+
+## 4. Proposed Hypotheses (RQ2)
+
+To explain what separates the 15.2% high-comment tail identified in RQ1 from silently closed changes, we propose four hypotheses (H1 to H4) grounded in prior empirical code-review research, with explicit sub-hypotheses where a theme tests multiple distinct factors (Table 3). We separate **change-level attributes** (patch author type, target branch, and final-revision churn in lines of code [LOC] and modified files from `CURRENT_FILES`, noting that final-revision diffs incorporate in-review edits) from explicit **in-review process signals** (negative votes, observed reviewer count, patch sets [PS], and CI rechecks). Because in-review signals both trigger and respond to review comments (for instance, reviewer comments prompt authors to upload new patch sets), we report associations rather than causal claims.
+
+**Table 3: Summary of Proposed Hypotheses and Sub-Hypotheses (H1 to H4)**
+
+| ID | Theme | Hypothesis | Key Metric(s) | Prior Work and Basis |
+| :--- | :--- | :--- | :--- | :--- |
+| **H1** | Reviewer Pushback and Mixed-Vote Lifecycles | Changes receiving non-owner negative human votes (**H1a**: `-1`/`-2`) or mixed positive and negative votes across their lifecycle (**H1b**: `+` and `-`) attract substantially more human inline comments. | `has_negative_human_vote_ever`, `has_divergent_human_vote_ever` | Inspired by Hirao et al. (IEEE TSE 2022) |
+| **H2** | Human Reviewers vs. Bot and AI-Agent Authors | Higher observed human reviewer counts (**H2a**) and human patch authorship (**H2b**) are associated with more human inline comments, while AI-authored patches in observed agentic repositories use autonomous AI review agents. | `num_human_reviewers`, `owner_actor_category`, `total_inline_with_ai` | Thongtanunam et al. (EMSE 2017); extended to 2026 autonomous AI actors observed in OpenDev |
+| **H3** | Patch Size and Iterative Revisions | More iterative patch sets (**H3a**) and larger final-revision patch churn (**H3b**) correlate positively with human inline comments, with revisions stronger than final-revision churn once AI authors are controlled. | `num_patchsets`, `churn` (selected over collinear `files_changed`) | Thongtanunam et al. (EMSE 2017) |
+| **H4** | Branch Context, CI Friction, and Outcome | Non-backport changes receive more comments than backports (**H4a**); CI rechecks and matched CI/packaging files (**H4b**) are associated with longer review duration rather than higher human comment counts; abandoned changes attract more comments than merged changes (**H4c**). | `is_backport`, `total_recheck_count`, `has_build_or_ci_file`, `merged` | Maipradit et al. (ASE 2023) |
+
+---
+
+## 5. Empirical Evaluation (RQ2)
+
+### 5.1 Quantitative Findings
+
+Figures 3 to 5 visualize the primary group comparisons, continuous relationships, and pairwise correlations across all 4,202 changes. Table 4 lists all 20 primary statistical tests evaluated across H1 to H4 with Holm-Bonferroni correction ($\alpha = 0.05$). Of these 20 tests, 18 remain statistically significant after correction (16 with Small-to-Large practical effect sizes and 2 with Negligible practical effect sizes), while 2 are not statistically significant (`H2b*` comparing human and AI authors once AI comments are included, and `H4b` testing CI/build-file edits).
+
+![Group comparisons across four factors](../figures/fig3_group_comparison.png)
+*Figure 3: Substantive human inline comment distributions ($\log_{10}(x + 1)$ scale) across (a) negative reviewer vote history, (b) human vs. autonomous AI-agent authors (excluding 422 `ci_bot` patches), (c) primary vs. backport branches (the non-backport group includes 29 non-`master`/`main` branches), and (d) final review outcome (`MERGED` vs. `ABANDONED`). Panel annotations report raw two-sided $p$-values; Holm-Bonferroni adjusted $p_{\text{adj}}$ values appear in Table 4.*
+
+![Continuous relationships with comment counts](../figures/fig4_relationship.png)
+*Figure 4: Monotonic relationships between human inline comments and (a) observed human reviewer count ($\rho = +0.51$; visual axis capped at P99.5, clipping 10 outliers; nonzero dots at `x = 0` reflect author self-comments), (b) patch sets ($\rho = +0.44$; exact $\rho = 0.44497$), and (c) patch churn ($\rho = +0.21$) across all 4,202 changes. Red lines show fitted linear trends with 95% confidence bands on the plotted axes. Panel annotations report raw two-sided $p$-values; Holm-Bonferroni adjusted $p_{\text{adj}}$ values appear in Table 4.*
+
+![Spearman correlation heatmap across 12 metrics](../figures/fig5_spearman_corr.png)
+*Figure 5: Lower-triangle Spearman rank correlation heatmap across 12 studied metrics ($N = 4{,}202$), including commit-subject character length (`Subject Len`) as a descriptive check and four binary (0/1) indicators (`Neg Vote Ever`, `Backport`, `CI/Build File`, `AI Agent Owner`). Only one predictor pair exceeds the collinearity threshold ($|\rho| \ge 0.70$): `Churn (LOC)` and `Files Changed` ($\rho = +0.76$).*
+
+**Table 4: Master Quantitative Summary Across All 20 Primary Tests (Holm-Bonferroni FWER, $m = 20$, $\alpha = 0.05$)**
+
+| ID | Target Metric | Primary Comparison | Test | Effect Size | Magnitude | Holm $p_{\text{adj}}$ | Outcome |
+| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :--- |
+| H1a | Human Comments | Neg Vote Ever (571) vs. None (3,631) | MWU / $\delta$ | $\delta = +0.856$ | Large | 1.99e-279 | Supported |
+| H1b | Human Comments | Mixed `+ & -` (472) vs. Other (3,730) | MWU / $\delta$ | $\delta = +0.887$ | Large | 1.13e-254 | Supported |
+| H2a | Human Comments | Human Reviewers ↔ Comments (All) | Spearman $\rho$ | $\rho = +0.510$ | Strong | 8.78e-276 | Supported |
+| H2a | Human Comments | 2+ (2,082) vs. 0-1 (2,120) Human Revs | MWU / $\delta$ | $\delta = +0.460$ | Medium | 1.11e-171 | Supported |
+| H2b | Human Comments | Human (3,491) vs. AI Agent Owner (289) | MWU / $\delta$ | $\delta = +0.456$ | Medium | 2.72e-43 | Supported |
+| H2b* | Human + AI Comments | Human vs. AI Agent Owner (`+AI` scope) | MWU / $\delta$ | $\delta = -0.052$ | Negligible | 0.2397 | **Not Sig.** |
+| H2b | Human Comments | Human (3,491) vs. CI Bot Owner (422) | MWU / $\delta$ | $\delta = +0.242$ | Small | 1.27e-17 | Supported |
+| H2b | Churn (LOC) | AI vs. Human Owner: Patch Churn | MWU / $\delta$ | $\delta = +0.598$ | Large | 3.86e-63 | Supported |
+| H2b | Duration (h) | AI vs. Human Owner: Review Duration | MWU / $\delta$ | $\delta = -0.620$ | Large | 8.13e-68 | Supported |
+| H3a | Human Comments | Patch Sets ↔ Comments (All) | Spearman $\rho$ | $\rho = +0.445$ | Moderate | 2.76e-202 | Supported |
+| H3a | Human Comments | 2+ (1,810) vs. 1 (1,681) PS (Human) | MWU / $\delta$ | $\delta = +0.481$ | Large | 3.82e-150 | Supported |
+| H3b | Human Comments | Churn ↔ Comments (All) | Spearman $\rho$ | $\rho = +0.212$ | Small | 4.68e-43 | Supported |
+| H3b | Human Comments | Churn ↔ Comments (Human-Owned) | Spearman $\rho$ | $\rho = +0.293$ | Small | 4.31e-69 | Supported |
+| H3b | Human Comments | Churn >100 vs. <=100 LOC (Human) | MWU / $\delta$ | $\delta = +0.272$ | Small | 1.77e-41 | Supported |
+| H4a | Human Comments | Non-Backport (3,313) vs. Backport (889) (All) | MWU / $\delta$ | $\delta = +0.198$ | Small | 3.98e-22 | Supported |
+| H4a | Human Comments | Non-Backport (2,855) vs. Backport (636) (Human) | MWU / $\delta$ | $\delta = +0.262$ | Small | 1.87e-27 | Supported |
+| H4b | Human Comments | Recheck >=1 vs. 0 (Human-Owned) | MWU / $\delta$ | $\delta = +0.145$ | Negligible | 1.15e-11 | Sig. / Negligible |
+| H4b | Duration (h) | Recheck >=1 vs. 0 (All Changes) | MWU / $\delta$ | $\delta = +0.370$ | Medium | 1.79e-68 | Supported |
+| H4b | Human Comments | Touches CI/Build File (806 vs. 3,396) | MWU / $\delta$ | $\delta = -0.013$ | Negligible | 0.5310 | **Not Sig.** |
+| H4c | Human Comments | MERGED (3,554) vs. ABANDONED (648) | MWU / $\delta$ | $\delta = +0.076$ | Negligible | 0.0026 | Sig. / Negligible |
+
+*Table 4 Note: Positive Cliff's $\delta$ indicates higher values in the first-listed group. `H2b*` repeats the Human-vs.-AI owner comparison using `total_inline_with_ai` (human plus autonomous AI-agent inline comments).*
+
+**H1: Reviewer Pushback and Mixed-Vote Lifecycles (Strongly Supported).** Non-owner negative votes (H1a: median 8.0 vs. 0.0, 67.6% vs. 7.0% with $\ge 5$ comments, $\delta = +0.856$) and mixed-vote lifecycles receiving both positive and negative votes at any point (H1b: median 9.0 vs. 0.0, 74.8% vs. 7.7% with $\ge 5$ comments, $\delta = +0.887$) show the strongest associations in the study. Effects stay Large across every sensitivity check: code-file-only comments ($\delta = +0.688$), human-owned changes ($\delta = +0.836$), and with AI comments included ($\delta = +0.834$). Two Gerrit workflow properties should be kept in mind: reviewers ordinarily explain `-1`/`-2` votes in text, and merging in Gerrit requires a positive `+2` vote (so conditioning a negative-vote change on ever receiving a positive vote mechanically aligns with merging). Overall, 88.4% of all high-comment changes (565 of 639 with $\ge 5$ comments) ultimately merged. Stratifying by lifecycle vote pattern shows:
+
+- **No Negative Human Vote ($n = 3{,}631$, 86.4%):** 3,129 merged (86.2%); 60.9% have zero comments; 7.0% reach $\ge 5$ comments (median 0, mean 1.36).
+- **Negative-Only, no positive vote ($n = 99$, 2.4%):** 2 merged (2.0%, reflecting absence of the `+2` merge gate); median 3 comments (mean 5.43, 33.3% $\ge 5$).
+- **Mixed positive and negative votes across lifecycle ($n = 472$, 11.2%):** 423 merged (89.6%; combines sequential `-1` to `+2` revisions and concurrent same-patchset disagreement); heaviest discussion (0.2% zero, median 9, mean 17.85, 74.8% $\ge 5$).
+
+**H2: Human Reviewers vs. Bot and AI-Agent Authors (Supported with 2026 AI Nuance).** Observed human reviewer count is our strongest continuous correlate ($\rho = +0.510$). The share of $\ge 5$-comment patches increases steadily from 5.5% (1 reviewer) to 16.3% (2 reviewers), 31.0% (3 reviewers), and 55.2% (4+ reviewers, median 6.0; the 760 changes with 0 observed reviewers mechanically receive 0 external comments). This positive association persists among uncontested changes with zero negative votes ($\rho = +0.432$; 3+ vs. 1 to 2 reviewers: 22.0% vs. 5.1% $\ge 5$).
+
+Across patch owner groups (Kruskal-Wallis $H = 259.26$, $p = 5.05 \times 10^{-57}$), human-owned patches (18.2% $\ge 5$, mean 3.92) attract far more human comments than `ai_agent` patches (0.3% $\ge 5$, mean 0.11, $\delta = +0.456$) or `ci_bot` patches (0.2% $\ge 5$, mean 0.47, $\delta = +0.242$). Within the 289 `swordnimi`-authored patches (all within one maintainer's 11 experimental repositories, which contained only 1 human-authored patch), patches are 9.3 times larger in median churn (343 vs. 37 LOC) and close nearly 19 times faster (7.5h vs. 142.0h). When corpus-wide autonomous AI-agent inline comments (+868 comments across 198 patches; among the 289 AI-authored patches, 98.6% received `Archon` review messages and 54.7% received AI inline comments) are included, H1, H2a, and Human-vs.-CI-Bot results barely shift ($|\Delta\delta| \le 0.068$), whereas the Human-vs.-AI owner gap becomes non-significant ($\delta = +0.456 \to -0.052$, $p_{\text{adj}} = 0.2397$) and AI-vs.-CI-Bot flips sign ($-0.316 \to +0.350$). Thus, in `swordnimi`'s repositories, low human inline counts co-occur with autonomous AI review rather than absent review, though AI authorship cannot be separated from single-maintainer project governance.
+
+**H3: Patch Size and Iterative Revisions (Partially Supported).** Collinearity screening shows that `churn` and `files_changed` are strongly redundant ($\rho = +0.764$ overall, $+0.719$ human-owned), so we treat `churn` as our primary size metric. Iterative patch sets (`num_patchsets`) show a moderate correlation overall ($\rho = +0.445$) that strengthens to strong on human-authored changes ($\rho = +0.508$; 2+ vs. 1 patch set $\delta = +0.481$ Large; 10+ patch sets reach 70.7% $\ge 5$ and median 13.0). Final-revision `churn` (insertions + deletions) shows less than half the rank correlation of patch sets ($\rho = +0.212$), partly because 29.3% of changes above 1,000 LOC are AI-authored (`swordnimi`) with near-zero human comments. Restricting to human-authored changes raises `churn`'s correlation by 38% ($\rho = +0.293$, $\delta = +0.272$ Small; median above 1,000 LOC jumps from 1.0 to 5.5). However, among uncontested human patches without negative votes, `churn` drops to Negligible ($\delta = +0.119$), indicating that larger final churn mainly co-occurs with heavy discussion when revisions or negative votes are also present.
+
+**H4: Branch Context, CI Friction, and Review Outcome (Mixed and Null Findings).** Non-backport human patches are 6.5 times more likely to reach $\ge 5$ comments than backports (21.6% vs. 3.3%, $\delta = +0.262$ Small), consistent with the expectation that backports cherry-pick code previously vetted on `master` (H4a). Consistent with Maipradit et al. (2023), repeated CI `recheck` commands are associated with a Medium increase in review duration (218.8h vs. 66.6h, $\delta = +0.370$; 4+ rechecks reach median 794.7h), while their link with human comments is only Small across all patches ($\delta = +0.184$) and drops to Negligible on human-owned patches ($\delta = +0.145$). Modifying matched CI or packaging configuration files (806 patches) shows no statistically significant association with human comments ($\delta = -0.013$, $p_{\text{adj}} = 0.5310$). Contrary to H4c, abandoned changes in our close-date window did not exhibit higher comment counts than merged changes (Negligible $\delta = +0.076$ leaning slightly toward `MERGED`).
+
+### 5.2 Qualitative Case Studies (C1 to C6)
+
+To inspect how H1 to H4 manifest in real Gerrit threads, we examined six closed November 2026 changes across four organizations (Table 5). Complete case dossiers and nine live Gerrit screenshots are archived in [`report/case_study_appendix.pdf`](case_study_appendix.pdf) ([Markdown](case_study_appendix.md)).
+
+**Table 5: Overview of Inspected OpenDev Cases (Ordered by Hypothesis, H1 to H4)**
+
+| Case | Change # and Project | Status | Comments (Human / AI) | PS | Reviewers | Churn (Files) | Key Role |
+| :--- | :--- | :--- | :--- | ---: | :--- | :--- | :--- |
+| **C1** | [`#1008081`](https://review.opendev.org/c/openstack/nova-specs/+/1008081) (`openstack/nova-specs`) | MERGED | 393 / 0 | 7 | 7 human | +560/-0 (1) | H1 divergent merge (+H2a, H3, H4c) |
+| **C2** | [`#994248`](https://review.opendev.org/c/starlingx/test/+/994248) (`starlingx/test`) | ABANDONED | 64 / 0 | 12 | 1 human | +899/-0 (12) | H1 negative-only stall (H2a nuance) |
+| **C3** | [`#1002555`](https://review.opendev.org/c/wandertracks/wandertracks/+/1002555) (`wandertracks`) | MERGED | 0 / 10 | 6 | 1 hum + 1 AI | +533/-0 (2) | H2b AI-to-AI review (H3b dilution) |
+| **C4** | [`#992210`](https://review.opendev.org/c/openstack/cyborg-tempest-plugin/+/992210) (`cyborg-tempest`) | MERGED | 22 / 16 | 16 | 2 hum + 1 AI | +228/-1 (2) | H2b hybrid LLM + H3a iteration (+H1) |
+| **C5** | [`#1012810`](https://review.opendev.org/c/airship/promenade/+/1012810) (`airship/promenade`) | MERGED | 11 self-only / 0 | 52 | 3 human | +3,757/-1,554 (42) | H4b CI friction + H3 self-note nuance |
+| **C6** | [`#1015205`](https://review.opendev.org/c/openstack/ironic/+/1015205) (`openstack/ironic`, `stable/2026.2`) | MERGED | 0 / 0 | 1 | 2 human | +182/-14 (8) | H4a clean backport paired vs. C4 |
+
+- **C1 (`#1008081`, H1 Divergent Merge):** Dan Smith uploaded an early Nova cross-cell live-migration specification (+560 LOC, 1 file), explicitly inviting early feedback (*"Note to reviewers: this is not quite final form yet..."*, PS1). Seven core reviewers generated 393 inline comments (261 reviewer, 132 author), with `Code-Review +2` approvals appearing alongside `Code-Review -2` and `-1` pushback before all concerns converged into `Workflow +1` merge, with only 9 CI messages and 0 rechecks.
+- **C2 (`#994248`, H1 Negative-Only Stall):** Paired against C1, a newer contributor submitted an 899-LOC test suite that violated StarlingX's object-oriented keyword conventions. Single reviewer Christian Roy posted `Code-Review -1` and `Workflow -1` twice (PS8 and PS12: *"No globals. Keywords should all end in .keywords.py and be contained in an object-oriented class."*, PS8), producing 64 inline comments before over four months of inactivity ended in abandonment. This illustrates H1's 2.0% negative-only merge rate while showing that a single reviewer can still drive high comment volume.
+- **C3 (`#1002555`, H2b AI-to-AI Review):** On human-only metrics, this 533-LOC peer-presence plan authored by `Sword Nimi [coding agent]` looks unreviewed (0 human inline comments). Inside the thread, `Archon [review agent]` posted five consecutive `Code-Review -1` blocks (PS1 to PS5) flagging real security issues (*"Every group member receives the shared `presence_secret` ... and can therefore compute any member's valid token for any epoch."*, PS1). Once `Sword Nimi` fixed the design on PS6, `Archon` voted `+1` and human maintainer Monty Taylor stamped `+2` and `Workflow +1` 15 minutes later with zero inline text, directly explaining why counting AI reviews removes the Human-vs.-AI gap (`H2b*`).
+- **C4 (`#992210`, H2b Hybrid LLM and H3a Iteration):** Across 16 patch sets on a modest 229-LOC Tempest test, divergent human review (`-1` on PS10 and PS11 to `+2` on PS16) uncovered an upstream Cyborg bug while large language model (LLM) reviewer `teim-ci` posted 16 automated line-level checks (catching an unstripped `0x` hex prefix on PS6). On PS15, human reviewer Joan Gilabert also caught and corrected an AI false positive (*"I don't think this is accurate, the `placement_min_microversion` will be consumed via... `ScenarioTest`"*), illustrating human and AI complementarity rather than replacement.
+- **C5 (`#1012810`, H4b CI Friction and H3 Nuance):** Despite 5,311 LOC across 42 files, 52 patch sets, 56 Zuul messages, 20 rechecks, and 11 kept human inline comments, **zero outside reviewers left an inline comment**. Ten comments were author Alexey's personal TODO and `Done` notes on PS50 and PS51 (*"make an override for day1 in gate like it was done for day2..."*, PS51), and the 11th was a misspelled `"reacheck"` trigger on PS21, while PS1 to PS49 debugged Zuul jobs before three teammates stamped `+2`, `+1`, and `+2` on PS52.
+- **C6 (`#1015205`, H4a Clean Backport Baseline):** Paired against C4, this `stable/2026.2` cherry-pick modified 196 LOC across 8 files (4 times more files than C4) with the same number of human reviewers (2), yet passed Zuul on PS1 and received final `Code-Review +2` and `Workflow +1` approval 16 minutes after the first `+2` (merging 1h 32m later after the Zuul gate run) with 0 inline comments because all design choices were already settled on `master`.
+
+### 5.3 Synthesis of Hypotheses
+
+**Table 6: Final Mixed-Method Verdicts (H1 to H4)**
+
+| Hypothesis | Verdict | Quantitative Evidence | Qualitative Evidence and Nuance |
+| :--- | :--- | :--- | :--- |
+| **H1:** Pushback and Divergent Votes | **Strongly Supported** | Large effects (H1a $\delta = +0.856$, H1b $\delta = +0.887$); divergent reviews merge at 89.6% vs. 2.0% negative-only. | C1 (393 cmts, merged) vs. C2 (64 cmts, abandoned); C3 shows AI-internal `-1` loops are hidden from human-only flags. |
+| **H2:** Reviewers and Actor Categories | **Supported (with 2026 AI Nuance)** | Human reviewers $\rho = +0.510$; Human vs. AI $\delta = +0.456$ drops to $-0.052$ ($p_{\text{adj}} = 0.2397$) when AI comments are counted. | C1 (7 revs), C3 (AI-to-AI security review), C4 (hybrid human + LLM); C2 shows 1 reviewer can still generate 64 comments. |
+| **H3:** Size and Iterative Revisions | **Partially Supported** | Patch sets (H3a human $\delta = +0.481$, $\rho = +0.508$) outperform churn (H3b human $\rho = +0.293$, $\delta = +0.272$). | C3 explains churn dilution (29.3% of `>1,000` LOC are AI-owned); C5 (52 PS, 0 external cmts) and C6 (196 LOC, 0 cmts) show size and uploads alone do not guarantee debate. |
+| **H4:** Branch Context, CI, and Outcome | **Mixed / Partially Refuted** | H4a supported (6.5x among human-owned patches, $\delta = +0.262$); H4b rechecks prolong duration ($\delta = +0.370$) while CI files are null ($p_{\text{adj}} = 0.5310$); H4c refuted ($\delta = +0.076$). | C6 confirms clean backports; C5 confirms CI-gate loops add build noise without external review; C1 and C4 show top discussions merge cleanly. |
+
+> **RQ2 Summary:** Heavy human inline discussion on OpenDev is primarily associated with primary-branch reviewer pushback and divergent votes (H1: $\delta = +0.856$ and $+0.887$), broader human reviewer participation (H2a: $\rho = +0.510$), and multi-patchset iteration (H3a: $\delta = +0.481$). Static patch size plays a smaller role once AI-authored patches are separated (H3b: $\rho = +0.293$), CI and build files show no effect (H4b: $p_{\text{adj}} = 0.5310$), and abandonment is not associated with higher comment counts (H4c: $\delta = +0.076$). Separating autonomous AI review loops (C3, C4) and CI-sandbox self-notes (C5) is essential for valid measurement.
+
+---
+
+## 6. Discussion and Practical Implications
+
+- **High comment counts usually end in merge, not abandonment.** Across our corpus, 88.4% of high-comment changes (565 of 639 with $\ge 5$ comments) ultimately merged (C1, C4). Maintainers can still monitor negative-only threads that lack any positive vote (99 patches, C2), where earlier mentoring or clearer refactoring guidance may help prevent newcomer disengagement.
+- **Isolate CI debugging from human review.** Repeated `recheck` commands co-occur with a Medium delay (218.8h vs. 66.6h) without adding human review depth, and using Gerrit as a live CI testbed (C5: 52 patch sets, 20 rechecks) inflates revision counts. Authors should separate work-in-progress gate debugging from review-ready patch sets, and teams should prioritize fixing flaky CI jobs (Maipradit et al., 2023).
+- **Track autonomous AI review separately and keep humans in the loop.** In late-2026 OpenDev, ignoring autonomous AI agents (`Archon`, `Sword Nimi`, `teim-ci`) makes large AI-authored patches appear unreviewed (C3) and distorts patch-size correlations (H3b). At the same time, C4 shows that LLM reviewers still produce high-confidence false positives on cross-repository inheritance that require human verification.
+
+---
+
+## 7. Threats to Validity
+
+### 7.1 Construct Validity (Are our metrics measuring what we intend to measure?)
+
+- **Volume vs. depth and author replies:** Comment count measures discussion volume rather than technical severity or reviewer effort, and `human_inline_total` includes 5,219 author replies and self-notes (37.5% of kept comments, including C5's 10 personal TODOs and 1 `"reacheck"` typo).
+- **Vote and reviewer constructs:** `has_divergent_human_vote_ever` aggregates votes across the entire review lifecycle (combining sequential `-1` to `+2` revisions and concurrent same-patchset opposing votes, and interacting mechanically with Gerrit's `+2` merge gate), while `num_human_reviewers` counts observed commenters and voters rather than pre-assigned reviewers.
+- **Final-revision diff and filter edge cases:** `churn`, `files_changed`, and `has_build_or_ci_file` reflect `CURRENT_FILES` (final closed revision, not PS1); our single-line `recheck` filter removed 1 real code-file question (`#982997`) while retaining 92 multiline rechecks, and 101 post-close inline comments across 60 changes remain in `human_inline_total`.
+- **Mitigation:** We reduce actor-classification error through our audited registry (`data/account_registry_nov2026.csv`) and sensitivity checks across our three alternative scopes (`+AI`, code-file-only, and human-authored changes).
+
+### 7.2 Internal Validity (Could other factors explain the relationships we observe?)
+
+- **Univariate design and structural confounders:** All statistical tests are univariate and cannot separate correlated predictors or structural confounders, including repository and artifact heterogeneity (`*-specs` prose repositories account for 10.6% of all human inline comments despite comprising 0.9% of changes) and author experience.
+- **Feedback loops and clustering:** Our strongest correlates (negative votes, observed reviewer count, and patch sets) participate in two-way feedback loops with commenting, so all quantitative claims are framed as associations rather than causes. In addition, rank-based tests treat changes as independent observations, whereas patches are clustered within 435 repositories and 493 unique patch authors (across 795 participating accounts).
+- **Close-date cohort mixing and off-Gerrit activity:** Our close-date window mixes recent November submissions with older abandoned backlog changes (including 105 abandoned changes older than 1 year) while right-censoring complex November submissions still open in December. Off-Gerrit coordination (such as Nova Project Teams Gathering [PTG] sessions referenced in C1, IRC, or mailing lists) is unrecorded in Gerrit logs, and purposive selection of C1 to C6 illustrates observed patterns rather than serving as a random-sample test.
+
+### 7.3 External Validity (Do these findings generalize beyond our sample?)
+
+- **Single month and Gerrit-specific mechanics:** Our dataset covers one complete calendar month (November 2026 UTC, $N = 4{,}202$) on OpenDev Gerrit, whose explicit `+2`/`-2`/`Workflow +1` voting rules and Zuul gating differ from GitHub or GitLab pull-request workflows.
+- **Concentrated experimental AI adoption:** Autonomous AI-agent patch authorship (`swordnimi`, $n = 289$) is confined to one maintainer's 11 experimental repositories (87.9% in the `wandertracks` organization, with only 1 human-authored patch across all 11 repos), and `teim-ci` runs on a single developer's CI setup. Consequently, AI-agent observations cannot be separated from project governance or generalized to broader OpenStack or commercial AI-review ecosystems.
+
+---
+
+## 8. Conclusion
+
+Across all 4,202 closed OpenDev reviews from November 2026, substantive human inline comments are heavily zero-inflated (52.8% zero) and concentrated in a 15.2% upper tail (639 changes producing 82.7% of all discussion, 88.4% of which ultimately merged). Both Holm-Bonferroni-corrected tests ($m = 20$) and six grounded case studies (C1 to C6) indicate that heavy review discussion is associated primarily with reviewer pushback (H1), observed human reviewer count (H2a), and iterative patch-set refinement (H3a) on non-backport changes (H4a), rather than with abandonment (H4c) or matched CI/packaging file edits (H4b). Our audit also highlights two late-2026 measurement realities: within the observed `swordnimi`/`Archon` workflow (C3), inline critique occurs primarily through an autonomous AI reviewer rather than human inline comments, and heavy CI-recheck loops with author self-notes can mimic high review activity without external critique (C5).
+
+**Future Work:** Extending collection across a full six-month OpenStack release cycle would test seasonal stability and track broader AI-agent adoption. Comparing review norms across OpenDev project families (for example, specification repositories such as `openstack/nova-specs`, core OpenStack services such as `openstack/nova`, testing suites such as `starlingx/test`, and heavily automated repositories such as `openstack/requirements` or `wandertracks/wandertracks`) would clarify how repository type and community culture shape comment volume. Finally, fitting mixed-effects negative-binomial models controlling for repository and author effects alongside an automated classifier separating design critique, defects, and author self-notes would further isolate pre-submission predictors from in-review feedback loops.
+
+---
+
+## References
+
+- El Zanaty, F., Hirao, T., McIntosh, S., Ihara, A., & Matsumoto, K. (2018). An empirical study of design discussions in code review. *Proc. ESEM*, 11:1-11:10. `https://doi.org/10.1145/3239235.3239525`
+- Hirao, T., McIntosh, S., Ihara, A., & Matsumoto, K. (2022). Code reviews with divergent review scores: An empirical study of the OpenStack and Qt communities. *IEEE Transactions on Software Engineering (TSE)*, 48(1), 69-81. `https://doi.org/10.1109/TSE.2020.2977907`
+- Maipradit, R., Wang, D., Thongtanunam, P., Kula, R. G., Kamei, Y., & McIntosh, S. (2023). Repeated builds during code review: An empirical study of the OpenStack community. *Proc. ASE*, 153-165. `https://doi.org/10.1109/ASE56229.2023.00030`
+- Romano, J., Kromrey, J. D., Coraggio, J., & Skowronek, J. (2006). Appropriate statistics for ordinal level data: Should we really be using t-test and Cohen's d for evaluating group differences on the NSSE and other surveys? *Annual Meeting of the Florida Association of Institutional Research*, 1-33.
+- Thongtanunam, P., McIntosh, S., Hassan, A. E., & Iida, H. (2017). Review participation in modern code review: An empirical study of the Android, Qt, and OpenStack projects. *Empirical Software Engineering (EMSE)*, 22(2), 768-817. `https://doi.org/10.1007/s10664-016-9452-6`
+
+---
+
+## Replication Notes
+
+From the repository root, the full cleaning, statistical analysis, case-study extraction, figure generation, and test suite (46 pytest tests, 61 subtests) reproduce from `data/opendev_nov2026_raw.json.gz` in one command:
+
+```bash
+pip install -r requirements.txt
+python run_all.py
+```
+
+Pass `--collect` to re-query live `https://review.opendev.org` (note: live re-collection reflects post-December 14 Gerrit edits and restores, so exact reproduction of this study's frozen snapshot and conservation tests should start from the archived `data/opendev_nov2026_raw.json.gz`).

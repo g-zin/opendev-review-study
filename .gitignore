@@ -1,0 +1,36 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+*.egg-info/
+.ipynb_checkpoints/
+
+# Scratch / huge uncompressed data (keep compressed .json.gz / .zip and clean CSVs!)
+data/*.jsonl
+data/raw_uncompressed/
+
+# OS / Editor / Temp
+.DS_Store
+Thumbs.db
+desktop.ini
+~$*
+*.tmp
+*.bak
+*~
+.vscode/
+.idea/
