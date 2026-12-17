@@ -97,5 +97,10 @@ opendev-review-study/
 │   ├── test_notebook_consistency.py
 │   ├── test_stats_and_analyze.py
 │   └── test_visualize_and_stats.py
-└── ai_trajectories/                     # AI prompt/transcript logs shared privately with submission
+└── ai_trajectories/
+    ├── prompts_index.md                 # Chronological prompt index across 4 sessions
+    ├── 01_create_templates.jsonl.gz     # Task scoping and template design trajectory
+    ├── 02_github_vs_opendev_main_dev.jsonl.gz  # Main pipeline, analysis, and report trajectory
+    ├── 03_auditing_agents.jsonl.gz      # Codebase and multi-agent audit trajectory
+    └── 04_reproducibility_auditor.jsonl.gz     # Reproducibility and traceability audit trajectory
 ```
