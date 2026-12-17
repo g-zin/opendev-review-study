@@ -158,7 +158,9 @@ class TestChallengerBoundaryAndNotebookProbes(unittest.TestCase):
         d_tie, m_tie, p_tie = visualize.cliffs_delta([0, 0, 0], [0, 0, 0])
         self.assertEqual(d_tie, 0.0)
         self.assertEqual(m_tie, "negligible")
-        self.assertEqual(visualize._format_p_value(p_tie), "p = n/a")
+        # SciPy >= 1.15 returns NaN ("p = n/a") for all-tied Mann-Whitney U;
+        # earlier SciPy versions (<= 1.14) return 1.0 ("p = 1.0e+00").
+        self.assertIn(visualize._format_p_value(p_tie), {"p = n/a", "p = 1.0e+00"})
 
     def test_notebook_executed_outputs_and_embedded_pngs_match_visualize(self) -> None:
         nb = json.loads(NOTEBOOK_PATH.read_text(encoding="utf-8"))
